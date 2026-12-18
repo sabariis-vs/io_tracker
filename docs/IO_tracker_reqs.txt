@@ -1,0 +1,22 @@
+Application for IO tracking:
+    Given a CIOPRG.LST file, track the IOs present in the ladder. Track over ethernet. YRC1000 controller and UDP protocol.
+
+Requires:
+1. GUI on PC (Python)
+2. Motoplus Application for tracking and streaming.
+
+References:
+1. Manuals/
+2. controller_data/CIOPRG.LST
+
+GUI on PC:
+1. Basic app to retirive and display IO on text or csv with time-stamp.
+2. Send over the List of IO to be monitered via TCP. List or IO Group
+3. Only IOs used in the CIOPRG.LST need to be monitered, not all of them.
+
+Motoplus App:
+1. Send IO as it is triggered. 
+2. Sending over seleced IO group, meaning only GP, or External, or ....
+3. NO IO WRITING WHAT SO EVER.
+4. Should be tracking the IO sent over from the GUI, until another request with IO list is provided.
+5. Monitor change of state, not just ON.
