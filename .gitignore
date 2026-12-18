@@ -56,3 +56,11 @@ dkms.conf
 
 Manuals/
 output/
+
+# MotoPlus IDE project files (local to each machine)
+*.yrcProj
+
+# PC app
+logs/
+__pycache__/
+*.pyc

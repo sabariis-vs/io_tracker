@@ -1,13 +1,12 @@
 /*
  * iotrk.h - read-only IO change tracker, streamed over UDP.
  *
- * Drop-in module for an existing MotoPlus project. The YRC1000 starts only
- * ONE application file (HW1483598 1.3), so this is compiled into the
- * project that is already deployed, not installed as a second app.
+ * Built as its own application (mpMain.c + this module) and run
+ * alongside the arc-overlap DEPLOY app. IotrkStart() can also be called
+ * from another project's mpUsrRoot if it ever has to be merged.
  *
- * Task budget it uses: 1 x MP_PRI_TIME_NORMAL (command server)
- *                      1 x MP_PRI_TIME_CRITICAL (scanner + UDP sender)
- * The YRC1000 allows 3 normal and 1 high-priority task per application.
+ * Tasks: 1 x MP_PRI_TIME_NORMAL (command server)
+ *        1 x MP_PRI_TIME_CRITICAL (scanner + UDP sender)
  *
  * READ ONLY. This module calls mpReadIO and nothing that writes IO or
  * variables. Keep it that way: the PC side relies on it to be safe to run
