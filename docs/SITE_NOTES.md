@@ -11,8 +11,8 @@ PC  run_tracker.py (Tkinter)  --TCP 20000: WATCH/STOP/STATUS-->  CmdTask  (norma
 
 | Path | What |
 |---|---|
-| `controller/mpMain.c` | `mpUsrRoot` → `IotrkStart()` |
-| `controller/iotrk.c`, `iotrk.h` | scanner, UDP sender, TCP command server |
+| `io_tracker/mpMain.c` | `mpUsrRoot` → `IotrkStart()` |
+| `io_tracker/iotrk.c`, `iotrk.h` | scanner, UDP sender, TCP command server |
 | `pc/run_tracker.py` | GUI launcher, Python 3.8+, stdlib only (no pip install) |
 | `pc/iotracker/` | ladder parser, protocol, tracker, CSV log, GUI |
 | `pc/tests/` | `python -m unittest tests.test_core` (run from `pc/`) |
@@ -21,7 +21,7 @@ PC  run_tracker.py (Tkinter)  --TCP 20000: WATCH/STOP/STATUS-->  CmdTask  (norma
 ## 1. Build and install
 
 1. In the MotoPlus IDE create an Executable project (e.g. `IOTRACKER`) with
-   `controller/mpMain.c`, `iotrk.c` and `iotrk.h`, and build `IOTRACKER.out`.
+   `io_tracker/mpMain.c`, `iotrk.c` and `iotrk.h`, and build `IOTRACKER.out`.
    The `.yrcProj` file is git-ignored; use the same build settings as DEPLOY.
 2. Install it on the controller next to DEPLOY, the same way DEPLOY was installed.
    DEPLOY stays as it is.

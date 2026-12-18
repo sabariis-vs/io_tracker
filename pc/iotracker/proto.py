@@ -1,4 +1,4 @@
-"""Wire format shared with controller/iotrk.h. Little endian.
+"""Wire format shared with io_tracker/iotrk.h. Little endian.
 
 UDP header 20 bytes: b'IOTR' ver:u8 type:u8 n:u16 watch_id:u32 seq:u32 t_ms:u32
 then n entries of 6 bytes: addr:u32 value:u16
