@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from iotracker import ladder, proto                       # noqa: E402
+from iotracker import iolist, ladder, proto               # noqa: E402
 from iotracker.groups import fmt_addr, group_of, parse_addr  # noqa: E402
 from iotracker.state import Tracker                       # noqa: E402
 
@@ -55,6 +55,18 @@ class GroupsTest(unittest.TestCase):
         self.assertEqual(fmt_addr(1000112), "M112")
         self.assertEqual(group_of(25125), "ext_in")
         self.assertEqual(group_of(35107), "ext_out")
+
+
+class IoListTest(unittest.TestCase):
+    def test_parse(self):
+        text = ("; arc overlap signals\n"
+                "20010\n"
+                "#20070, #25125 35107   // external\n"
+                "M112 60131 20010\n"
+                "20018 hello\n")
+        addrs, bad = iolist.parse_text(text)
+        self.assertEqual(addrs, [20010, 20070, 25125, 35107, 60131, 1000112])
+        self.assertEqual(bad, [(5, "20018"), (5, "hello")])
 
 
 class ProtoStateTest(unittest.TestCase):

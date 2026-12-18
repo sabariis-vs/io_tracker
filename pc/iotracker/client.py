@@ -20,26 +20,28 @@ class Controller(object):
         self.timeout = timeout
         self.sock = None
         self._buf = b""
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()   # shared by GUI thread and Reconnector
 
     @property
     def connected(self):
         return self.sock is not None
 
     def connect(self):
-        self.close()
-        s = socket.create_connection((self.host, self.port), timeout=self.timeout)
-        s.settimeout(self.timeout)
-        self.sock = s
-        self._buf = b""
+        with self._lock:
+            self.close()
+            s = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            s.settimeout(self.timeout)
+            self.sock = s
+            self._buf = b""
 
     def close(self):
-        if self.sock is not None:
-            try:
-                self.sock.close()
-            except OSError:
-                pass
-        self.sock = None
+        with self._lock:
+            if self.sock is not None:
+                try:
+                    self.sock.close()
+                except OSError:
+                    pass
+            self.sock = None
 
     def command(self, line):
         with self._lock:
@@ -102,6 +104,62 @@ class Controller(object):
                 k, v = kv.split("=", 1)
                 out[k] = v
         return out
+
+
+class Reconnector(threading.Thread):
+    """Keeps a Controller connected, retrying for as long as it runs.
+
+    Not connected: try connect + PING every retry_s, forever.
+    Connected:     PING every keepalive_s; a failed PING drops the link and
+                   the retry loop starts again.
+
+    Results go to `events` as (self, kind, data) so the GUI thread can drop
+    events from a Reconnector it has already replaced:
+      ("up",   (ctrl_ms, pc_mid, rtt))   link (re)established
+      ("down", (attempt, error_text))    an attempt failed
+      ("ping", (ctrl_ms, pc_mid, rtt))   keepalive answered
+      ("lost", error_text)               keepalive failed, link closed
+    """
+
+    def __init__(self, ctrl, events, retry_s=2.0, keepalive_s=5.0):
+        threading.Thread.__init__(self, name="iotrk-reconnect")
+        self.daemon = True
+        self.ctrl = ctrl
+        self.events = events
+        self.retry_s = retry_s
+        self.keepalive_s = keepalive_s
+        self._halt = threading.Event()
+
+    def run(self):
+        attempt = 0
+        while not self._halt.is_set():
+            if not self.ctrl.connected:
+                attempt += 1
+                try:
+                    self.ctrl.connect()
+                    ping = self.ctrl.ping()
+                except (OSError, CommandError) as e:
+                    self.ctrl.close()
+                    if self._halt.is_set():
+                        break
+                    self.events.put((self, "down", (attempt, str(e))))
+                    self._halt.wait(self.retry_s)
+                    continue
+                if self._halt.is_set():
+                    break
+                attempt = 0
+                self.events.put((self, "up", ping))
+            else:
+                if self._halt.wait(self.keepalive_s):
+                    break
+                try:
+                    self.events.put((self, "ping", self.ctrl.ping()))
+                except CommandError as e:          # command() already closed the socket
+                    self.events.put((self, "lost", str(e)))
+        self.ctrl.close()
+
+    def stop(self):
+        self._halt.set()
 
 
 class UdpReceiver(threading.Thread):

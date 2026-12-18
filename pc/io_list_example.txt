@@ -1,0 +1,11 @@
+; IO list for the tracker - one or more addresses per line.
+; '#' prefix optional, M000-M559 for registers, ';' or '//' starts a comment.
+
+; MotoPlus -> ladder restart request
+60131, 60133
+; ladder restart chain
+#79984 #79985 #79970 #79931
+; arc function
+41140 41200 51540 51543 51600 51603
+; external inputs feeding the start path
+20010 20070 25105 25125

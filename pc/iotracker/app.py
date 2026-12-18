@@ -5,8 +5,8 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import ladder, proto
-from .client import CommandError, Controller, UdpReceiver
+from . import iolist, ladder, proto
+from .client import CommandError, Controller, Reconnector, UdpReceiver
 from .csvlog import CsvLog, fmt_time
 from .groups import GROUPS, SHORT, fmt_addr, group_of, parse_addr
 from .presets import ARC_OVERLAP, label
@@ -31,6 +31,9 @@ class App(object):
         root.geometry("1280x760")
 
         self.ctrl = None
+        self.auto = None          # Reconnector while "keep trying" is active
+        self.link_q = queue.Queue()
+        self.last_watch = None    # (addrs, udp_port) last list sent; re-sent on every keep-trying connect
         self.rx = None
         self.tracker = Tracker()
         self.log = None
@@ -47,6 +50,8 @@ class App(object):
         self.v_lst = tk.StringVar(value="no ladder loaded")
         self.v_preset = tk.BooleanVar(value=True)
         self.v_extra = tk.StringVar(value="")
+        self.io_file = None         # (path, addrs) when a .txt IO list is loaded
+        self.v_io_file = tk.StringVar(value="")
         self.v_sel = tk.StringVar(value="selected: 0")
         self.v_period = tk.StringVar(value="1")
         self.v_ctrl_status = tk.StringVar(value="")
@@ -83,13 +88,20 @@ class App(object):
         b = ttk.Frame(f)
         b.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
         ttk.Button(b, text="Connect", command=self.connect).pack(side=tk.LEFT)
-        ttk.Button(b, text="Disconnect", command=self.disconnect).pack(side=tk.LEFT, padx=4)
+        ttk.Button(b, text="Keep trying", command=self.connect_auto).pack(side=tk.LEFT, padx=4)
+        ttk.Button(b, text="Disconnect", command=self.disconnect).pack(side=tk.LEFT)
         ttk.Label(f, textvariable=self.v_conn, foreground="#555", wraplength=260).grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         # watch selection
         f = ttk.LabelFrame(left, text="Watch list", padding=6)
         f.pack(fill=tk.X, pady=(8, 0))
+        b = ttk.Frame(f)
+        b.pack(anchor="w")
+        ttk.Button(b, text="Load IO list (.txt)...", command=self.pick_io_file).pack(side=tk.LEFT)
+        ttk.Button(b, text="Clear", command=self.clear_io_file).pack(side=tk.LEFT, padx=4)
+        ttk.Label(f, textvariable=self.v_io_file, foreground="#1a5fb4", wraplength=260).pack(anchor="w")
+        ttk.Separator(f).pack(fill=tk.X, pady=4)
         ttk.Button(f, text="Load CIOPRG.LST...", command=self.pick_lst).pack(anchor="w")
         ttk.Label(f, textvariable=self.v_lst, foreground="#555", wraplength=260).pack(anchor="w")
         self.groups_frame = ttk.Frame(f)
@@ -200,7 +212,37 @@ class App(object):
                             command=self.update_selection).pack(anchor="w")
         self.update_selection()
 
+    # ------------------------------------------------------------ IO list file
+    def pick_io_file(self):
+        p = filedialog.askopenfilename(title="IO list", filetypes=[("Text", "*.txt"), ("All", "*")])
+        if p:
+            self.load_io_file(p)
+
+    def load_io_file(self, path):
+        try:
+            addrs, bad = iolist.load(path)
+        except OSError as e:
+            messagebox.showerror("IO list", "Could not read %s:\n%s" % (path, e))
+            return
+        if not addrs:
+            messagebox.showwarning("IO list", "No valid IO addresses in %s" % path)
+            return
+        self.io_file = (path, addrs)
+        txt = "IO list %s: %d addresses - this list is sent" % (os.path.basename(path), len(addrs))
+        if bad:
+            txt += "\nignored %d: %s" % (len(bad), " ".join(
+                "%s (line %d)" % (t, n) for n, t in bad[:5]) + (" ..." if len(bad) > 5 else ""))
+        self.v_io_file.set(txt)
+        self.update_selection()
+
+    def clear_io_file(self):
+        self.io_file = None
+        self.v_io_file.set("")
+        self.update_selection()
+
     def selection(self):
+        if self.io_file is not None:            # a loaded .txt list replaces everything else
+            return list(self.io_file[1]), []
         sel = set()
         for a, r in self.refs.items():
             v = self.v_groups.get(r.group)
@@ -220,6 +262,8 @@ class App(object):
     def update_selection(self):
         sel, bad = self.selection()
         txt = "selected: %d" % len(sel)
+        if self.io_file is not None:
+            txt += "  (from IO list file; groups/preset/extra ignored)"
         if len(sel) > MAX_WATCH:
             txt += "  (max %d - untick a group)" % MAX_WATCH
         if bad:
@@ -250,15 +294,56 @@ class App(object):
         self.v_conn.set("connected to %s:%d" % (self.ctrl.host, self.ctrl.port))
         self.show_status()
 
+    def connect_auto(self):
+        """Connect and keep the link up: retry forever, and on every
+        (re)connect send the last watch list again straight away."""
+        ports = self._ports()
+        if not ports:
+            return
+        self.disconnect()
+        self.ctrl = Controller(self.v_ip.get().strip(), ports[0])
+        self.auto = Reconnector(self.ctrl, self.link_q)
+        self.auto.start()
+        self.v_conn.set("trying to connect to %s:%d ..." % (self.ctrl.host, self.ctrl.port))
+
     def disconnect(self):
-        if self.ctrl:
+        if self.auto is not None:
+            self.auto.stop()          # it closes its own controller
+            self.auto = None
+        elif self.ctrl:
             self.ctrl.close()
         self.ctrl = None
         self.v_conn.set("not connected (a running watch keeps streaming)")
 
+    def handle_link_events(self):
+        while True:
+            try:
+                src, kind, data = self.link_q.get_nowait()
+            except queue.Empty:
+                return
+            if src is not self.auto:
+                continue                      # from a Reconnector already replaced
+            where = "%s:%d" % (self.ctrl.host, self.ctrl.port)
+            if kind in ("up", "ping"):
+                self._apply_ping(*data)
+            if kind == "up":
+                self.v_conn.set("connected to %s (keep trying on)" % where)
+                if self.last_watch:
+                    self.rearm_watch()        # every (re)connect: resend the last list at once
+                self.show_status()
+            elif kind == "down":
+                attempt, err = data
+                self.v_conn.set("waiting for controller %s - attempt %d failed: %s\n"
+                                "retrying every %g s" % (where, attempt, err, self.auto.retry_s))
+            elif kind == "lost":
+                self.v_conn.set("link to %s lost (%s) - retrying" % (where, data))
+
     def _need_link(self):
         if self.ctrl is None:
             messagebox.showwarning("Controller", "Connect first")
+            return False
+        if self.auto is not None and not self.ctrl.connected:
+            messagebox.showwarning("Controller", "Controller not reachable yet - still trying")
             return False
         if not self.ctrl.connected:
             try:
@@ -270,11 +355,14 @@ class App(object):
 
     def sync_clock(self):
         ctrl_ms, pc_mid, rtt = self.ctrl.ping()
+        self._apply_ping(ctrl_ms, pc_mid, rtt)
+        return rtt
+
+    def _apply_ping(self, ctrl_ms, pc_mid, rtt):
         if self.min_rtt is None or rtt < self.min_rtt:
             self.min_rtt = rtt
         if self.tracker.clock_offset is None or rtt <= max(0.005, 2 * self.min_rtt):
             self.tracker.set_clock(ctrl_ms, pc_mid)
-        return rtt
 
     def ensure_rx(self, port):
         if self.rx is not None and self.rx.port == port:
@@ -302,12 +390,24 @@ class App(object):
         if not ports or not self._need_link() or not self.ensure_rx(ports[1]):
             return
         try:
-            self.sync_clock()
-            wid, n_ok, rej = self.ctrl.watch(ports[1], sel)
+            self._start_watch(sel, ports[1], "")
         except CommandError as e:
             messagebox.showerror("Watch", "Controller refused the list:\n%s" % e)
-            return
 
+    def rearm_watch(self):
+        """Link (re)established in keep-trying mode: send the last list again."""
+        sel, udp_port = self.last_watch
+        if not self.ensure_rx(udp_port):
+            return
+        try:
+            self._start_watch(sel, udp_port, "re-sent on connect")
+        except CommandError as e:
+            self.v_conn.set("reconnected, but re-sending the watch list failed: %s" % e)
+
+    def _start_watch(self, sel, udp_port, why):
+        self.sync_clock()
+        wid, n_ok, rej = self.ctrl.watch(udp_port, sel)
+        self.last_watch = (sel, udp_port)
         accepted = [a for a in sel if a not in set(rej)]
         self.tracker.start_watch(wid, accepted)
         self.recent.clear()
@@ -315,10 +415,14 @@ class App(object):
         if self.log:
             self.log.close()
         note = "watch %d, %d signals, ladder %s" % (wid, n_ok, self.lst_path or "-")
+        if why:
+            note += ", " + why
         self.log = CsvLog(LOG_DIR, wid, note)
         self.rebuild_live()
         self.clear_events()
         msg = "watch %d active: %d signals, logging to %s" % (wid, n_ok, self.log.path)
+        if why:
+            msg = "%s - %s" % (why, msg)
         if rej:
             msg += "\nrejected by controller: %s" % " ".join(fmt_addr(a) for a in rej[:40])
         self.v_conn.set(msg)
@@ -332,6 +436,7 @@ class App(object):
             messagebox.showerror("Stop", str(e))
             return
         self.tracker.watch_id = None
+        self.last_watch = None
         if self.log:
             self.log.close()
             self.log = None
@@ -353,15 +458,16 @@ class App(object):
             st = self.ctrl.status()
         except CommandError as e:
             self.v_ctrl_status.set("status failed: %s" % e)
-            return
+            return None
         keys = ("id", "n", "period_ms", "scans", "last_us", "max_us", "events", "pkts",
                 "readerr", "senderr", "sockerr", "backoffs", "tick_us")
         self.v_ctrl_status.set("\n".join("%-9s %s" % (k, st.get(k, "?")) for k in keys))
         if st.get("period_ms"):
             self.v_period.set(st["period_ms"])
+        return st
 
     def keepalive(self):
-        if self.ctrl is not None:
+        if self.ctrl is not None and self.auto is None:   # Reconnector does its own
             try:
                 if not self.ctrl.connected:
                     self.ctrl.connect()
@@ -374,6 +480,7 @@ class App(object):
 
     # ------------------------------------------------------------ data path
     def poll(self):
+        self.handle_link_events()
         t_end = time.time() + 0.04
         changed = set()
         if self.rx is not None:
@@ -482,6 +589,8 @@ class App(object):
             messagebox.showinfo("Logs", "%s\n(%s)" % (LOG_DIR, e))
 
     def on_close(self):
+        if self.auto is not None:
+            self.auto.stop()
         if self.log:
             self.log.close()
         if self.rx is not None:
